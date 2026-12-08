@@ -85,8 +85,9 @@ async def get_recent_files(
     scope: str = Depends(get_scope),
 ):
     """Get recently added files across all folders."""
-    files = await fetch_recent_files(db, current_user.id, limit)
-    
+    vis = await visible_folder_ids(db, current_user.id, scope)
+    files = await fetch_recent_files(db, current_user.id, limit, vis)
+
     return FileListResponse(
         files=[FileResponse(**add_urls_to_file(f)) for f in files],
         total=len(files),
@@ -103,10 +104,8 @@ async def get_continue_watching(
     scope: str = Depends(get_scope),
 ):
     """Get files with watch progress."""
-    files = await fetch_continue_watching_files(db, current_user.id, limit)
     vis = await visible_folder_ids(db, current_user.id, scope)
-    if vis is not None:
-        files = [x for x in files if x.folder_id is None or x.folder_id in vis]
+    files = await fetch_continue_watching_files(db, current_user.id, limit, vis)
     
     return FileListResponse(
         files=[FileResponse(**add_urls_to_file(f)) for f in files],
@@ -137,16 +136,19 @@ async def get_file(
     file_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    scope: str = Depends(get_scope),
 ):
-    """Get a specific file by ID."""
+    """Get a specific file by ID（私有文件夹里的文件对 viewer 返回 404）。"""
     result = await db.execute(
         select(File).where(File.id == file_id, File.user_id == current_user.id).options(selectinload(File.watch_progress))
     )
     file = result.scalar_one_or_none()
-    
+
     if not file:
         raise HTTPException(status_code=404, detail="File not found")
-    
+    if not await file_visible(db, current_user.id, file.folder_id, scope):
+        raise HTTPException(status_code=404, detail="File not found")
+
     return FileResponse(**add_urls_to_file(file))
 
 

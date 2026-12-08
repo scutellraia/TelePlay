@@ -67,20 +67,26 @@ def add_urls_to_file(file: File) -> dict:
         
     return data
 
-async def fetch_recent_files(db: AsyncSession, user_id: int, limit: int) -> List[File]:
-    """Get recently added files across all folders."""
-    query = (
-        select(File)
-        .where(File.user_id == user_id)
-        .options(selectinload(File.watch_progress))
-        .order_by(desc(File.created_at))
-        .limit(limit)
-    )
+async def fetch_recent_files(
+    db: AsyncSession, user_id: int, limit: int, visible_ids=None
+) -> List[File]:
+    """Get recently added files across all folders.
+
+    visible_ids: 允许的文件夹 id 集合；None 表示不限制（admin）。
+    私有文件夹及其子树必须由调用方传进来，否则会泄漏给 viewer。
+    """
+    query = select(File).where(File.user_id == user_id).options(selectinload(File.watch_progress))
+    if visible_ids is not None:
+        from sqlalchemy import or_
+        query = query.where(or_(File.folder_id.is_(None), File.folder_id.in_(visible_ids)))
+    query = query.order_by(desc(File.created_at)).limit(limit)
     result = await db.execute(query)
     return result.scalars().all()
 
-async def fetch_continue_watching_files(db: AsyncSession, user_id: int, limit: int) -> List[File]:
-    """Get files with watch progress (not completed)."""
+async def fetch_continue_watching_files(
+    db: AsyncSession, user_id: int, limit: int, visible_ids=None
+) -> List[File]:
+    """Get files with watch progress (not completed)，遵循私有文件夹可见性。"""
     query = (
         select(File)
         .join(WatchProgress, File.id == WatchProgress.file_id)
@@ -91,8 +97,10 @@ async def fetch_continue_watching_files(db: AsyncSession, user_id: int, limit: i
             WatchProgress.completed == False
         )
         .options(selectinload(File.watch_progress))
-        .order_by(desc(WatchProgress.updated_at))
-        .limit(limit)
     )
+    if visible_ids is not None:
+        from sqlalchemy import or_
+        query = query.where(or_(File.folder_id.is_(None), File.folder_id.in_(visible_ids)))
+    query = query.order_by(desc(WatchProgress.updated_at)).limit(limit)
     result = await db.execute(query)
     return result.scalars().unique().all()
