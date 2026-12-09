@@ -883,7 +883,12 @@ function renderTraffic(t){
   }
   var pct = Math.min(100, t.percent || 0);
   var cls = (t.percent >= 90) ? ' danger' : ((t.percent >= 80) ? ' warn' : '');
-  var reset = (t.reset_at || '').slice(0, 10).replace(/-/g, '-');
+  // 距下次重置还有多少天（到下月 1 日 00:00 UTC = 北京 08:00）
+  var resetDays = null;
+  if (t.reset_at) {
+    var ms = new Date(t.reset_at).getTime() - Date.now();
+    if (!isNaN(ms)) resetDays = Math.max(0, Math.ceil(ms / 86400000));
+  }
   var head = '<div class="t-head"><span class="t-title">本月流量（AWS）</span>' +
              '<span class="t-pct">' + (t.percent || 0) + '%</span></div>';
   var bar = '<div class="t-bar"><i style="width:' + pct + '%"></i></div>';
@@ -894,7 +899,8 @@ function renderTraffic(t){
     '<div class="t-line"><span class="muted">可能计费流量</span><span>' + (t.billable_gib||0).toFixed(2) + ' GiB</span></div>' +
     '<div class="t-line"><span class="muted">可能产生流量费用</span><span>' +
       (((t.billable_usd||0) > 0) ? ('$' + (t.billable_usd).toFixed(2)) : '$0.00') + '</span></div>';
-  var note = '<div class="t-note">重置 ' + reset + ' 08:00（北京）';
+  var note = '<div class="t-note">' +
+             (resetDays !== null ? ('距重置 <span class="t-pct">' + resetDays + '</span> 天') : '距重置 —')
   if ((t.billable_gib||0) > 0) {
     note += ' · <span style="color:var(--err)">已超出额度计费</span>';
   } else if (t.percent >= 90) {
