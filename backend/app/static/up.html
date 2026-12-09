@@ -188,7 +188,8 @@
     overflow-y:auto;
     margin:0;
   }
-  .dual{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start;grid-auto-rows:112px}
+  /* 运行时长列窄、进程数列宽（负载有 3 个数字） */
+  .dual{display:grid;grid-template-columns:minmax(0,0.72fr) minmax(0,1.28fr);gap:12px;align-items:start;grid-auto-rows:112px}
   .dual .gauge{margin-top:0;height:112px;min-height:112px;max-height:112px;padding:10px;
                display:flex;flex-direction:column;align-items:center;justify-content:center;
                gap:2px;box-sizing:border-box;overflow:hidden}
@@ -852,7 +853,7 @@ function renderServer(s){
           '<div class="gauge"><div class="g-title">运行时长</div>' +
           '<div class="g-val">' + upTop + '</div>' + upBottom + '</div>' +
           '<div class="gauge"><div class="g-title">进程数</div><div class="g-val">' + (s.processes || 0) + '</div>' +
-          '<div class="g-meta">负载 ' + ((cpu.loadavg || []).join(' / ') || '—') + '</div></div>' +
+          '<div class="g-meta hl">负载 ' + ((cpu.loadavg || []).join(' / ') || '—') + '</div></div>' +
           '</div>';
 
   html += '<div class="netbox">' +
