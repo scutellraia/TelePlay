@@ -154,7 +154,6 @@
   /* ---- vertical stack inside the panel ---- */
   #srvBody > .gauge + .gauge{margin-top:12px}
   .dual{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px;align-items:stretch}
-  .dual .gauge{margin-top:0;display:flex;flex-direction:column;justify-content:center;height:112px}
   .netbox{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-top:12px}
   .svc-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
   .svc-pill{display:flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 8px;
@@ -190,8 +189,9 @@
     margin:0;
   }
   .dual{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:stretch}
-  .dual .gauge{margin-top:0;height:112px;min-height:112px;padding:12px 10px;
-               display:flex;flex-direction:column;justify-content:center;box-sizing:border-box}
+  .dual .gauge{margin-top:0;min-height:112px;padding:12px 10px;
+               display:flex;flex-direction:column;align-items:center;justify-content:center;
+               gap:2px;box-sizing:border-box}
   @media (max-width:1100px){
     #appView{display:flex;flex-direction:column;max-width:100%;margin:0 auto}
     #appView > .card{grid-column:auto;margin-bottom:16px}
@@ -842,9 +842,13 @@ function renderServer(s){
   // 本月流量：紧跟系统盘下方（第4条需求）
   html += renderTraffic(s.traffic);
 
+  // 运行时长：上行只留「小时/分」（去掉重复的天数），天数单独一行、与上行同样高亮
+  var upDays = Math.floor((up.seconds || 0) / 86400);
+  var upTop = (up.human || '—').replace(/^\d+\s*天\s*/, '');
+  var upBottom = upDays > 0 ? ('<div class="g-val">' + upDays + ' 天</div>') : '';
   html += '<div class="dual">' +
-          '<div class="gauge"><div class="g-title">运行时长</div><div class="g-val">' + (up.human || '—') + '</div>' +
-          '<div class="g-meta">' + Math.floor((up.seconds || 0) / 86400) + ' 天</div></div>' +
+          '<div class="gauge"><div class="g-title">运行时长</div>' +
+          '<div class="g-val">' + upTop + '</div>' + upBottom + '</div>' +
           '<div class="gauge"><div class="g-title">进程数</div><div class="g-val">' + (s.processes || 0) + '</div>' +
           '<div class="g-meta">负载 ' + ((cpu.loadavg || []).join(' / ') || '—') + '</div></div>' +
           '</div>';
