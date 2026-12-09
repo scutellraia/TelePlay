@@ -1,7 +1,7 @@
 FROM ubuntu:20.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends mldonkey-server ca-certificates procps \
+    && apt-get install -y --no-install-recommends mldonkey-server ca-certificates procps curl \
     && rm -rf /var/lib/apt/lists/*
 COPY on_complete.sh /usr/local/bin/on_complete.sh
 COPY entrypoint.sh /entrypoint.sh

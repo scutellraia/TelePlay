@@ -1631,9 +1631,21 @@ async def up_status(token: str = Depends(require_session)):
         stat, version, reachable = {}, {}, False
         logger.debug("aria2 status unavailable: %s", exc)
 
+    # mldonkey(ed2k)：连上服务器数 > 0 视为在线。
+    # 2026-12-09 事故：容器缺 curl，服务器列表从未刷新，最终 0 台在线、完全无源。
+    mld_servers = 0
+    try:
+        raw = await asyncio.to_thread(_mld_cmd, "vm")
+        m = re.search(r"Connected to (\d+) servers", _mld_strip_ansi(raw or ""))
+        mld_servers = int(m.group(1)) if m else 0
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("mldonkey vm check failed: %s", exc)
+
     usage = shutil.disk_usage(str(DOWNLOAD_DIR) if DOWNLOAD_DIR.exists() else "/")
     return {
         "aria2": reachable,
+        "mld_servers": mld_servers,
+        "mld_online": mld_servers > 0,
         "version": (version or {}).get("version"),
         "download_speed": int(stat.get("downloadSpeed") or 0),
         "upload_speed": int(stat.get("uploadSpeed") or 0),

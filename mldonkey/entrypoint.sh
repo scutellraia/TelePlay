@@ -82,11 +82,66 @@ if ! pgrep -u mldonkey mlnet >/dev/null 2>&1; then
 fi
 echo "[entrypoint] mlnet running"
 
-# 载入额外的 ed2k 服务器列表（默认只配了一个，源太少）
-for url in "http://upd.emule-security.org/server.met" "http://www.gruk.org/server.met.gz"; do
-    curl -s -m 25 "http://127.0.0.1:4080/submit?q=$(printf 'servers %s' "$url" | sed 's/:/%3A/g; s|/|%2F|g; s/ /%20/g')" >/dev/null 2>&1 || true
+# ---------------------------------------------------------------
+# 服务器列表维护
+# 容器里已装 curl（Dockerfile）。之前缺 curl，导致 servers 请求静默失败，
+# server.met 从未更新，服务器逐个掉光 -> 找不到源（2026-12-09 事故）。
+# ---------------------------------------------------------------
+MLD_STATE=/var/lib/mldonkey
+SUB="http://127.0.0.1:4080/mldonkey/submit"
+
+mld_cmd() {
+    curl -s -m 25 --get --data-urlencode "q=$1" "$SUB" >/dev/null 2>&1 || true
+}
+
+refresh_servers() {
+    for url in \
+        "https://upd.emule-security.org/server.met" \
+        "http://emulefans.com/server.met" \
+        "http://www.gruk.org/server.met.gz"; do
+        out="$MLD_STATE/server-refresh.met"
+        if curl -fsSL -m 30 -A "MLdonkey/3.1.6" -o "$out" "$url" 2>/dev/null; then
+            sz=$(wc -c < "$out" 2>/dev/null || echo 0)
+            if [ "$sz" -gt 200 ]; then
+                mld_cmd "servers $out"
+                sleep 2
+                mld_cmd "c 1"; mld_cmd "c 2"; mld_cmd "c 3"
+                echo "[entrypoint] server list loaded from $url (${sz}B)"
+                return 0
+            fi
+        fi
+    done
+    echo "[entrypoint] WARN: all server.met sources failed"
+    return 1
+}
+
+# 等 http 接口就绪（最多 60 秒）
+for i in $(seq 1 30); do
+    if curl -s -m 3 -o /dev/null "http://127.0.0.1:4080/mldonkey/submit?q=vd"; then
+        break
+    fi
     sleep 2
 done
-echo "[entrypoint] server lists requested"
+
+refresh_servers
+
+# 后台自愈：每 10 分钟检查，服务器太少就重拉列表，否则主动重连
+(
+  while true; do
+    sleep 600
+    n=0
+    if [ -f "$MLD_STATE/servers.ini" ]; then
+      n=$(grep -c 'server_addr' "$MLD_STATE/servers.ini" 2>/dev/null || echo 0)
+    fi
+    if [ "${n:-0}" -lt 5 ]; then
+      echo "[entrypoint] server list low ($n), refreshing"
+      refresh_servers
+    else
+      mld_cmd "c 1"; mld_cmd "c 2"; mld_cmd "c 3"; mld_cmd "c 4"; mld_cmd "c 5"
+    fi
+  done
+) &
+
+echo "[entrypoint] server list maintenance started"
 
 tail -f /dev/null
