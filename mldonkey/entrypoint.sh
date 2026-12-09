@@ -67,8 +67,13 @@ set_opt max_hard_upload_rate 0
 set_opt max_hard_upload_rate 10
 set_opt max_hard_upload_rate_2 10
 set_opt max_concurrent_downloads 5
-set_opt auto_commit false
-set_opt file_completed_cmd '"/usr/local/bin/on_complete.sh"'
+# auto_commit=true：完成文件自动进 incoming_files，由后端统一扫描上传
+set_opt auto_commit true
+# 磁盘满时暂停下载而不是退出核心（2026-12-10 事故）
+set_opt hdd_coredir_stop_core false
+set_opt hdd_temp_stop_core false
+set_opt hdd_temp_minfree 3000
+set_opt hdd_coredir_minfree 500
 
 chown -R mldonkey:mldonkey "$HOME_DIR" "$INCOMING" "$TEMP_DIR" 2>/dev/null || true
 

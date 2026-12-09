@@ -793,6 +793,72 @@ async def _ed2k_upload_loop():
         await asyncio.sleep(ED2K_POLL_SECONDS)
 
 
+# ---------------- 下载器适配层（aria2 / mldonkey） ----------------
+# 2026-12-10 事故后重构：不再让 mldonkey 依赖「回调脚本搬文件」，
+# 而是和 aria2 一样——完成文件留在后端能读到的目录，由统一循环扫描入队。
+from ..downloaders import (  # noqa: E402
+    Aria2Downloader, CompletedFile, MldonkeyDownloader, all_downloaders, get as get_downloader, register,
+)
+
+
+def _init_downloaders():
+    """注册所有下载器（幂等）。"""
+    from ..downloaders import DOWNLOADERS
+
+    if DOWNLOADERS:
+        return
+    register(Aria2Downloader(aria2_call, _will_upload, _is_metadata_task))
+    register(MldonkeyDownloader(
+        incoming_dirs=(ED2K_INCOMING_DIR, ED2K_DONE_DIR),
+        folder_for_name=_ed2k_folder_for,
+        poll_seconds=ED2K_POLL_SECONDS,
+    ))
+    logger.info("downloader adapters registered: %s", list(DOWNLOADERS))
+
+
+async def scan_downloaders():
+    """统一扫描：所有下载器「已完成但未上传」的文件入队。"""
+    _init_downloaders()
+    total = 0
+    for dl in all_downloaders():
+        try:
+            files = await dl.list_completed()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("scan %s failed: %s", dl.name, exc)
+            continue
+        for cf in files:
+            try:
+                key = await enqueue_file_upload(
+                    cf.path, cf.folder_hint, cf.size, display_name=cf.name
+                )
+                if key:
+                    total += 1
+                    logger.info("%s finished: %s (%.1f MB) -> upload queue",
+                                dl.name, cf.name, cf.size / 1048576.0)
+            except Exception as exc:  # noqa: BLE001
+                logger.error("%s enqueue failed for %s: %s", dl.name, cf.name, exc)
+    return total
+
+
+async def _downloader_scan_loop():
+    """统一扫描循环：定期让所有下载器报告「已完成未上传」的文件并入队。
+
+    这是 aria2 reconcile 的通用版本——新增下载器无需再写专门的搬运循环。
+    """
+    _init_downloaders()
+    interval = max(10, ED2K_POLL_SECONDS)
+    logger.info("downloader scan loop started (every %ss, sources=%s)",
+                interval, [d.name for d in all_downloaders()])
+    while True:
+        try:
+            n = await scan_downloaders()
+            if n:
+                logger.info("downloader scan queued %d file(s)", n)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("downloader scan error: %s", exc)
+        await asyncio.sleep(interval)
+
+
 async def aria2_call(method, params=None):
     payload = {"jsonrpc": "2.0", "id": "teleplay-up", "method": method}
     call_params = []
@@ -1476,8 +1542,8 @@ def start_worker():
         asyncio.create_task(_initial_poll())
         asyncio.create_task(_queue_watchdog())
         asyncio.create_task(_sync_loop())
-        if os.environ.get("MLDONKEY_URL", "http://mldonkey:4080"):
-            asyncio.create_task(_ed2k_upload_loop())
+        # 所有下载器统一扫描（aria2 由 _reconcile_loop 处理完，这里负责其余下载器）
+        asyncio.create_task(_downloader_scan_loop())
         if os.environ.get("UP_AUTOSTART_HASH_BACKFILL", "1") == "1":
             async def _resume_backfill():
                 await asyncio.sleep(20)
@@ -1852,12 +1918,35 @@ async def up_server(token: str = Depends(require_session)):
 async def hook_complete(payload: dict, x_hook_secret: str = Header(default=None)):
     if UP_HOOK_SECRET and x_hook_secret != UP_HOOK_SECRET:
         raise HTTPException(status_code=403, detail="bad hook secret")
-    gid = (payload or {}).get("gid")
-    if not gid:
-        raise HTTPException(status_code=400, detail="gid required")
-    queued = await enqueue_upload(gid)
-    logger.info("download completion hook received for gid=%s (queued=%s)", gid, queued)
-    return {"ok": True, "gid": gid, "queued": queued}
+    payload = payload or {}
+    source = (payload.get("source") or "aria2").strip()
+
+    if source == "aria2" or "gid" in payload:
+        gid = payload.get("gid")
+        if not gid:
+            raise HTTPException(status_code=400, detail="gid required")
+        queued = await enqueue_upload(gid)
+        logger.info("completion hook: aria2 gid=%s queued=%s", gid, queued)
+        return {"ok": True, "source": "aria2", "gid": gid, "queued": queued}
+
+    # 其它下载器：用 {source, id} 定位文件
+    _init_downloaders()
+    dl = get_downloader(source)
+    if dl is None:
+        raise HTTPException(status_code=400, detail="unknown source: " + source)
+    ident = payload.get("id")
+    if not ident:
+        raise HTTPException(status_code=400, detail="id required for source " + source)
+    files = await dl.resolve_files(str(ident))
+    queued = 0
+    for cf in files:
+        try:
+            if await enqueue_file_upload(cf.path, cf.folder_hint, cf.size, display_name=cf.name):
+                queued += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.error("hook enqueue failed for %s: %s", cf.name, exc)
+    logger.info("completion hook: %s id=%s files=%d queued=%d", source, ident, len(files), queued)
+    return {"ok": True, "source": source, "id": ident, "files": len(files), "queued": queued}
 
 
 @router.get("/api/settings")
