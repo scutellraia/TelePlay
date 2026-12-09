@@ -114,7 +114,7 @@
           padding:10px 14px;margin-top:12px}
   .barbox .t-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
   .barbox .t-title{font-size:12px;color:var(--muted)}
-  .barbox .t-pct{font-size:13px;font-weight:700}
+  .barbox .t-pct{font-size:13px;font-weight:700;color:var(--txt)}
   .barbox .t-bar{height:7px;border-radius:99px;background:rgba(255,255,255,.09);overflow:hidden}
   .barbox .t-bar > i{display:block;height:100%;width:0;border-radius:99px;
                      background:linear-gradient(90deg,#22c55e,#16a34a);transition:width .4s ease}
@@ -123,6 +123,8 @@
   .barbox .t-line{display:flex;justify-content:space-between;padding:5px 0;font-size:12px}
   .barbox .t-line .muted{color:var(--muted)}
   .barbox .t-note{margin-top:6px;font-size:11px;color:var(--muted);line-height:1.5}
+  .barbox .t-note.t-center{text-align:center}
+  .barbox .t-note .t-pct{color:var(--txt)}
 
   /* ---- 本月流量（AWS Lightsail） ---- */
   .trafficbox{background:var(--panel2);border:1px solid var(--line);border-radius:12px;
@@ -899,7 +901,7 @@ function renderTraffic(t){
     '<div class="t-line"><span class="muted">可能计费流量</span><span>' + (t.billable_gib||0).toFixed(2) + ' GiB</span></div>' +
     '<div class="t-line"><span class="muted">可能产生流量费用</span><span>' +
       (((t.billable_usd||0) > 0) ? ('$' + (t.billable_usd).toFixed(2)) : '$0.00') + '</span></div>';
-  var note = '<div class="t-note">' +
+  var note = '<div class="t-note t-center">' +
              (resetDays !== null ? ('距重置 <span class="t-pct">' + resetDays + '</span> 天') : '距重置 —')
   if ((t.billable_gib||0) > 0) {
     note += ' · <span style="color:var(--err)">已超出额度计费</span>';
