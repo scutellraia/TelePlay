@@ -839,8 +839,8 @@ function renderServer(s){
             '<div class="t-line"><span class="muted">剩余 / 总共</span><span>' + fmtSize(d.free) + ' / ' + fmtSize(d.total) + '</span></div>' +
             '</div>';
   }
-  // 本月流量：紧跟系统盘下方
-
+  // 本月流量：紧跟系统盘下方（第4条需求）
+  html += renderTraffic(s.traffic);
 
   html += '<div class="dual">' +
           '<div class="gauge"><div class="g-title">运行时长</div><div class="g-val">' + (up.human || '—') + '</div>' +
@@ -855,8 +855,6 @@ function renderServer(s){
           '<div class="netline"><span class="muted">累计接收</span><span>' + fmtSize(net.rx_total) + '</span></div>' +
           '<div class="netline"><span class="muted">累计发送</span><span>' + fmtSize(net.tx_total) + '</span></div>' +
           '</div>';
-
-  html += renderTraffic(s.traffic);
 
   if (svc.length) {
     html += '<div class="svc-grid">';
