@@ -258,6 +258,13 @@ async def upload_path_to_telegram(
 TELEGRAM_LIMIT_BYTES = int(os.environ.get("UP_TG_LIMIT_BYTES", str(2000 * 1024 * 1024)))
 SEGMENT_LIMIT_BYTES = int(os.environ.get("UP_SEGMENT_LIMIT_BYTES", str(1900 * 1024 * 1024)))
 
+# 切分串行锁：切分出的分片总大小≈原文件，多个大文件并发切分会瞬间撑满磁盘
+# （2026-12-10 事故：9 个 4–7 GB 视频同时切分，几十 GB 分片把 77 GB 盘写到满）。
+# 用它把「切分 → 逐段上传 → 删分片/删原文件」整段串行化，同一时刻只允许一个
+# 文件处于该阶段。uvicorn 单进程运行（见 backend/Dockerfile 的 CMD，无 --workers），
+# 因此模块级锁能覆盖所有 lane worker 与手工上传任务。
+_split_lock = asyncio.Lock()
+
 
 async def _ffprobe_duration(path):
     try:
@@ -365,62 +372,68 @@ async def upload_file_auto(path, telegram_id=None, folder_id=None, delete_after=
     p = Path(path)
     total = p.stat().st_size
     if total > TELEGRAM_LIMIT_BYTES and guess_media_type(p)[0] == "video":
-        logger.info("file %s is %.0f MB, splitting before upload", p.name, total / 1048576.0)
-        parts = await split_video(p)
-        results = []
-        all_ok = True
-        try:
-            for idx, part in enumerate(parts, 1):
-                logger.info("uploading part %d/%d: %s", idx, len(parts), part.name)
-                # A retry re-splits the file, so the same part may already be
-                # stored: check the part hash before spending bandwidth on it.
-                part_digest = None
-                try:
-                    part_digest = sha256_of_file(part)
-                except OSError:
+        # 同一时刻只允许一个文件处于「切分 + 分片上传」阶段：上一个文件连分片
+        # 都清理完，下一个文件才开始切分，避免分片把磁盘撑满。
+        # 锁由 async with 管理，切分或上传抛错时自动释放；finally 仍会删分片、
+        # 保留原文件，调用方（_process_file）记录失败后队列继续处理下一个文件。
+        # 小于阈值或非视频的文件不走这条分支，不加锁，保持原有行为。
+        async with _split_lock:
+            logger.info("file %s is %.0f MB, splitting before upload", p.name, total / 1048576.0)
+            parts = await split_video(p)
+            results = []
+            all_ok = True
+            try:
+                for idx, part in enumerate(parts, 1):
+                    logger.info("uploading part %d/%d: %s", idx, len(parts), part.name)
+                    # A retry re-splits the file, so the same part may already be
+                    # stored: check the part hash before spending bandwidth on it.
                     part_digest = None
-                if part_digest:
-                    existing = None
                     try:
-                        from . import hash_sync as _hash_sync
-                        existing = await _hash_sync.find_by_hash(part_digest)
-                    except Exception as exc:  # noqa: BLE001
-                        logger.debug("part dedupe check failed: %s", exc)
-                    if existing is not None:
-                        logger.info(
-                            "skip duplicate part %s (already stored as id=%s)",
-                            part.name, existing.id,
+                        part_digest = sha256_of_file(part)
+                    except OSError:
+                        part_digest = None
+                    if part_digest:
+                        existing = None
+                        try:
+                            from . import hash_sync as _hash_sync
+                            existing = await _hash_sync.find_by_hash(part_digest)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("part dedupe check failed: %s", exc)
+                        if existing is not None:
+                            logger.info(
+                                "skip duplicate part %s (already stored as id=%s)",
+                                part.name, existing.id,
+                            )
+                            results.append({
+                                "id": existing.id,
+                                "file_name": existing.file_name,
+                                "duplicate": True,
+                            })
+                            continue
+                    results.append(
+                        await upload_path_to_telegram(
+                            str(part), telegram_id=telegram_id,
+                            folder_id=folder_id, delete_after=True,
+                            progress_cb=progress_cb, sha256=part_digest,
                         )
-                        results.append({
-                            "id": existing.id,
-                            "file_name": existing.file_name,
-                            "duplicate": True,
-                        })
-                        continue
-                results.append(
-                    await upload_path_to_telegram(
-                        str(part), telegram_id=telegram_id,
-                        folder_id=folder_id, delete_after=True,
-                        progress_cb=progress_cb, sha256=part_digest,
                     )
-                )
-        except Exception:
-            all_ok = False
-            raise
-        finally:
-            # part files are always removed; the original is kept when the upload
-            # failed so it can be retried from the web UI.
-            for part in parts:
-                try:
-                    Path(part).unlink()
-                except OSError:
-                    pass
-            if all_ok and delete_after:
-                try:
-                    p.unlink()
-                except OSError:
-                    pass
-        return {"parts": len(results), "files": results}
+            except Exception:
+                all_ok = False
+                raise
+            finally:
+                # part files are always removed; the original is kept when the upload
+                # failed so it can be retried from the web UI.
+                for part in parts:
+                    try:
+                        Path(part).unlink()
+                    except OSError:
+                        pass
+                if all_ok and delete_after:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+            return {"parts": len(results), "files": results}
 
     result = await upload_path_to_telegram(
         str(path), telegram_id=telegram_id, folder_id=folder_id, delete_after=delete_after,
