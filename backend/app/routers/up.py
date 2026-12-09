@@ -25,6 +25,8 @@ Routes:
   POST /up/api/hooks/complete
 """
 
+from datetime import datetime, timedelta
+import urllib.request
 import socket
 import asyncio
 import hashlib
@@ -1659,6 +1661,152 @@ async def up_status(token: str = Depends(require_session)):
                 for lane in LANES
             },
         },
+    }
+
+
+TRAFFIC_CACHE_FILE = Path(os.environ.get("UP_TRAFFIC_CACHE", "/app/session/up-traffic.json"))
+TRAFFIC_CACHE_SECONDS = int(os.environ.get("UP_TRAFFIC_CACHE_SECONDS", "28800"))  # 8 小时
+TRAFFIC_QUOTA_GIB = float(os.environ.get("UP_TRAFFIC_QUOTA_GIB", "2048"))
+TRAFFIC_OVERAGE_USD_PER_GB = float(os.environ.get("UP_TRAFFIC_OVERAGE_PRICE", "0.17"))
+AWS_REGION = os.environ.get("UP_AWS_REGION", "ap-southeast-2")
+AWS_INSTANCE_NAME = os.environ.get("UP_AWS_INSTANCE", "videos")
+
+
+def _aws_keys():
+    ak = (os.environ.get("UP_AWS_ACCESS_KEY_ID") or "").strip()
+    sk = (os.environ.get("UP_AWS_SECRET_ACCESS_KEY") or "").strip()
+    return (ak, sk) if ak and sk else (None, None)
+
+
+def _sigv4_post(host, service, target, payload_dict, ak, sk, region):
+    """最小 SigV4 JSON POST（不依赖 boto3）。"""
+    import hashlib
+    import hmac
+    from datetime import datetime, timezone
+
+    body = json.dumps(payload_dict)
+    now = datetime.now(timezone.utc)
+    amz = now.strftime("%Y%m%dT%H%M%SZ")
+    ds = now.strftime("%Y%m%d")
+    ctype = "application/x-amz-json-1.1"
+    ch = ("content-type:%s\nhost:%s\nx-amz-date:%s\nx-amz-target:%s\n"
+          % (ctype, host, amz, target))
+    sh = "content-type;host;x-amz-date;x-amz-target"
+    cr = "\n".join(["POST", "/", "", ch, sh,
+                     hashlib.sha256(body.encode()).hexdigest()])
+    scope = "%s/%s/%s/aws4_request" % (ds, region, service)
+    sts = "\n".join(["AWS4-HMAC-SHA256", amz, scope,
+                      hashlib.sha256(cr.encode()).hexdigest()])
+    k = hmac.new(("AWS4" + sk).encode(), ds.encode(), hashlib.sha256).digest()
+    for part in (region, service, "aws4_request"):
+        k = hmac.new(k, part.encode(), hashlib.sha256).digest()
+    sig = hmac.new(k, sts.encode(), hashlib.sha256).hexdigest()
+    auth = ("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s"
+            % (ak, scope, sh, sig))
+    req = urllib.request.Request(
+        "https://" + host + "/", data=body.encode(), method="POST",
+        headers={"Content-Type": ctype, "X-Amz-Date": amz, "X-Amz-Target": target,
+                 "Authorization": auth})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode())
+
+
+def _fetch_traffic():
+    """读本月入站/出站（GiB）。返回 dict 或抛异常。"""
+    ak, sk = _aws_keys()
+    if not ak:
+        raise RuntimeError("AWS keys not configured")
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    host = "lightsail.%s.amazonaws.com" % AWS_REGION
+    out = {}
+    for metric in ("NetworkOut", "NetworkIn"):
+        data = _sigv4_post(
+            host, "lightsail", "Lightsail_20161128.GetInstanceMetricData",
+            {"instanceName": AWS_INSTANCE_NAME, "metricName": metric,
+             "period": 86400, "statistics": ["Sum"],
+             "startTime": int(start.timestamp()), "endTime": int(now.timestamp()),
+             "unit": "Bytes"}, ak, sk, AWS_REGION)
+        total = sum(int(p.get("sum", 0) or 0) for p in data.get("metricData", []))
+        out[metric] = total
+    return {
+        "out_bytes": out["NetworkOut"],
+        "in_bytes": out["NetworkIn"],
+        "month": now.strftime("%Y-%m"),
+        "fetched_at": now.isoformat(),
+    }
+
+
+def _load_traffic_cache():
+    try:
+        if TRAFFIC_CACHE_FILE.is_file():
+            return json.loads(TRAFFIC_CACHE_FILE.read_text(encoding="utf-8") or "{}")
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _save_traffic_cache(data):
+    try:
+        TRAFFIC_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = TRAFFIC_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(TRAFFIC_CACHE_FILE)
+    except OSError as exc:  # noqa: BLE001
+        logger.warning("cannot save traffic cache: %s", exc)
+
+
+@router.get("/api/traffic")
+async def up_traffic(token: str = Depends(require_session)):
+    """本月流量（AWS Lightsail 真值），带 8 小时缓存。"""
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    month = now.strftime("%Y-%m")
+    cached = _load_traffic_cache()
+
+    fresh = False
+    if cached.get("month") == month and cached.get("fetched_at"):
+        try:
+            age = (now - datetime.fromisoformat(cached["fetched_at"])).total_seconds()
+            fresh = age < TRAFFIC_CACHE_SECONDS
+        except Exception:  # noqa: BLE001
+            fresh = False
+
+    if not fresh:
+        try:
+            cached = await asyncio.to_thread(_fetch_traffic)
+            _save_traffic_cache(cached)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("traffic fetch failed: %s", exc)
+            if not cached.get("out_bytes"):
+                return {"available": False, "reason": str(exc)[:120]}
+
+    gib = 1024 ** 3
+    out_gib = (cached.get("out_bytes") or 0) / gib
+    in_gib = (cached.get("in_bytes") or 0) / gib
+    total_gib = out_gib + in_gib
+    percent = (total_gib / TRAFFIC_QUOTA_GIB * 100.0) if TRAFFIC_QUOTA_GIB else 0.0
+    over_gib = max(0.0, total_gib - TRAFFIC_QUOTA_GIB)
+
+    nxt = (now.replace(day=1) + timedelta(days=32)).replace(day=1, hour=0, minute=0,
+                                                            second=0, microsecond=0)
+    return {
+        "available": True,
+        "month": cached.get("month"),
+        "out_gib": round(out_gib, 2),
+        "in_gib": round(in_gib, 2),
+        "total_gib": round(total_gib, 2),
+        "quota_gib": TRAFFIC_QUOTA_GIB,
+        "percent": round(percent, 1),
+        "over_gib": round(over_gib, 2),
+        "over_usd": round(over_gib * 1024 ** 3 / 1e9 * TRAFFIC_OVERAGE_USD_PER_GB, 2),
+        "reset_at": nxt.isoformat(),
+        "fetched_at": cached.get("fetched_at"),
+        "cached": fresh,
+        "source": "aws-lightsail",
     }
 
 

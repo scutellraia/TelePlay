@@ -71,6 +71,13 @@ services:
       DOWNLOAD_DIR: /downloads
       UPLOAD_TMP_DIR: /tmp/tp-uploads
       UP_STATE_FILE: /app/session/up-state.json
+      # 本月流量（AWS Lightsail 指标）
+      UP_AWS_ACCESS_KEY_ID: ${UP_AWS_ACCESS_KEY_ID:-}
+      UP_AWS_SECRET_ACCESS_KEY: ${UP_AWS_SECRET_ACCESS_KEY:-}
+      UP_AWS_REGION: ${UP_AWS_REGION:-ap-southeast-2}
+      UP_AWS_INSTANCE: ${UP_AWS_INSTANCE:-videos}
+      UP_TRAFFIC_QUOTA_GIB: ${UP_TRAFFIC_QUOTA_GIB:-2048}
+      UP_TRAFFIC_CACHE_SECONDS: ${UP_TRAFFIC_CACHE_SECONDS:-28800}
       UP_STATUS_FILE: /app/status/status.json
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
