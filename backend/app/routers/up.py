@@ -65,6 +65,8 @@ ED2K_DONE_DIR = Path(os.environ.get("ED2K_DONE_DIR", "/downloads/ed2k/done"))
 ED2K_TEMP_DIR = Path(os.environ.get("ED2K_TEMP_DIR", "/downloads/ed2k/incoming/temp"))
 ED2K_INCOMING_DIR = Path(os.environ.get("ED2K_INCOMING_DIR", "/downloads/ed2k/incoming/files"))
 ED2K_POLL_SECONDS = int(os.environ.get("ED2K_POLL_SECONDS", "20"))
+# 下载器兜底扫描间隔：钩子负责即时通知，扫描只做兜底，所以间隔可以很长
+DOWNLOADER_SCAN_SECONDS = int(os.environ.get("DOWNLOADER_SCAN_SECONDS", str(8 * 3600)))
 ED2K_FOLDERS_FILE = Path(os.environ.get("ED2K_FOLDERS_FILE", "/app/session/ed2k-folders.json"))
 ED2K_RE = re.compile(r"ed2k://\|file\|[^|]+\|\d+\|[0-9A-Fa-f]{32}\|/?", re.IGNORECASE)
 ARIA2_RPC_SECRET = os.environ.get("ARIA2_RPC_SECRET", "")
@@ -846,7 +848,7 @@ async def _downloader_scan_loop():
     这是 aria2 reconcile 的通用版本——新增下载器无需再写专门的搬运循环。
     """
     _init_downloaders()
-    interval = max(10, ED2K_POLL_SECONDS)
+    interval = max(10, DOWNLOADER_SCAN_SECONDS)
     logger.info("downloader scan loop started (every %ss, sources=%s)",
                 interval, [d.name for d in all_downloaders()])
     while True:
