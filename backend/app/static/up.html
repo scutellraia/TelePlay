@@ -267,6 +267,7 @@
 
   .dual .gauge .g-val{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .dual .gauge .g-meta{font-size:10px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dual .gauge .g-meta.hl{color:var(--txt);font-weight:700}
   .svc-pill{font-size:11px;height:30px}
 
   /* left hand doc panel, mirror of the status panel */
@@ -845,7 +846,8 @@ function renderServer(s){
   // 运行时长：上行只留「小时/分」（去掉重复的天数），天数单独一行、与上行同样高亮
   var upDays = Math.floor((up.seconds || 0) / 86400);
   var upTop = (up.human || '—').replace(/^\d+\s*天\s*/, '');
-  var upBottom = upDays > 0 ? ('<div class="g-val">' + upDays + ' 天</div>') : '';
+  // 天数：保持小字（g-meta 尺寸），但用高亮色（与小时同色）
+  var upBottom = upDays > 0 ? ('<div class="g-meta hl">' + upDays + ' 天</div>') : '';
   html += '<div class="dual">' +
           '<div class="gauge"><div class="g-title">运行时长</div>' +
           '<div class="g-val">' + upTop + '</div>' + upBottom + '</div>' +
