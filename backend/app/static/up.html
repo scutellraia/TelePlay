@@ -109,6 +109,21 @@
   .dot.on{background:var(--ok);box-shadow:0 0 8px rgba(34,197,94,.6)}
   .netline{display:flex;justify-content:space-between;gap:10px;padding:6px 0;font-size:13px}
   .netline .muted{font-size:12px}
+  /* ---- 条状卡片（系统盘 / 流量 共用） ---- */
+  .barbox{background:var(--panel2);border:1px solid var(--line);border-radius:12px;
+          padding:10px 14px;margin-top:12px}
+  .barbox .t-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+  .barbox .t-title{font-size:12px;color:var(--muted)}
+  .barbox .t-pct{font-size:13px;font-weight:700}
+  .barbox .t-bar{height:7px;border-radius:99px;background:rgba(255,255,255,.09);overflow:hidden}
+  .barbox .t-bar > i{display:block;height:100%;width:0;border-radius:99px;
+                     background:linear-gradient(90deg,#22c55e,#16a34a);transition:width .4s ease}
+  .barbox.warn .t-bar > i{background:linear-gradient(90deg,#f59e0b,#d97706)}
+  .barbox.danger .t-bar > i{background:linear-gradient(90deg,#ef4444,#dc2626)}
+  .barbox .t-line{display:flex;justify-content:space-between;padding:5px 0;font-size:12px}
+  .barbox .t-line .muted{color:var(--muted)}
+  .barbox .t-note{margin-top:6px;font-size:11px;color:var(--muted);line-height:1.5}
+
   /* ---- 本月流量（AWS Lightsail） ---- */
   .trafficbox{background:var(--panel2);border:1px solid var(--line);border-radius:12px;
               padding:10px 14px;margin-top:12px}
@@ -813,10 +828,19 @@ function renderServer(s){
           '<div class="g-meta">已用 ' + fmtSize(mem.used) + ' / 共 ' + fmtSize(mem.total) +
           (mem.swap_total ? ('<br>Swap ' + fmtSize(mem.swap_used) + ' / ' + fmtSize(mem.swap_total)) : '') + '</div></div>';
 
+  // 系统盘：条状卡片（与流量卡同样式），放在最上面
   for (const d of disks) {
-    html += '<div class="gauge"><div class="g-title">' + (d.label || d.mount) + '</div>' + ring(d.percent, 84) +
-            '<div class="g-meta">剩余 ' + fmtSize(d.free) + '<br>总共 ' + fmtSize(d.total) + '</div></div>';
+    var dcls = (d.percent >= 90) ? ' danger' : ((d.percent >= 80) ? ' warn' : '');
+    html += '<div class="barbox' + dcls + '">' +
+            '<div class="t-head"><span class="t-title">' + (d.label || d.mount) + '</span>' +
+            '<span class="t-pct">' + (d.percent || 0).toFixed(1) + '%</span></div>' +
+            '<div class="t-bar"><i style="width:' + Math.min(100, d.percent || 0) + '%"></i></div>' +
+            '<div class="t-line"><span class="muted">已用</span><span>' + fmtSize(d.used) + '</span></div>' +
+            '<div class="t-line"><span class="muted">剩余 / 总共</span><span>' + fmtSize(d.free) + ' / ' + fmtSize(d.total) + '</span></div>' +
+            '</div>';
   }
+  // 本月流量：紧跟系统盘下方
+
 
   html += '<div class="dual">' +
           '<div class="gauge"><div class="g-title">运行时长</div><div class="g-val">' + (up.human || '—') + '</div>' +
@@ -848,29 +872,31 @@ function renderServer(s){
 
 function renderTraffic(t){
   if (!t || !t.available) {
-    return '<div class="trafficbox"><div class="t-head"><span class="t-title">本月流量（AWS）</span>' +
+    return '<div class="barbox"><div class="t-head"><span class="t-title">本月流量（AWS）</span>' +
            '<span class="t-pct muted">—</span></div>' +
            '<div class="t-note">' + (t && t.reason ? ('读取失败：' + t.reason) : '尚未读取') + '</div></div>';
   }
   var pct = Math.min(100, t.percent || 0);
   var cls = (t.percent >= 90) ? ' danger' : ((t.percent >= 80) ? ' warn' : '');
-  var reset = (t.reset_at || '').slice(0, 10);
+  var reset = (t.reset_at || '').slice(0, 10).replace(/-/g, '-');
   var head = '<div class="t-head"><span class="t-title">本月流量（AWS）</span>' +
              '<span class="t-pct">' + (t.percent || 0) + '%</span></div>';
   var bar = '<div class="t-bar"><i style="width:' + pct + '%"></i></div>';
   var lines =
     '<div class="t-line"><span class="muted">出站（计费项）</span><span>' + (t.out_gib||0).toFixed(2) + ' GiB</span></div>' +
     '<div class="t-line"><span class="muted">入站</span><span>' + (t.in_gib||0).toFixed(2) + ' GiB</span></div>' +
-    '<div class="t-line"><span class="muted">合计 / 额度</span><span>' + (t.total_gib||0).toFixed(2) + ' / ' + (t.quota_gib||2048) + ' GiB</span></div>';
+    '<div class="t-line"><span class="muted">合计 / 额度</span><span>' + (t.total_gib||0).toFixed(2) + ' / ' + (t.quota_gib||2048) + ' GiB</span></div>' +
+    '<div class="t-line"><span class="muted">可能计费流量</span><span>' + (t.billable_gib||0).toFixed(2) + ' GiB</span></div>' +
+    '<div class="t-line"><span class="muted">可能产生流量费用</span><span>' +
+      (((t.billable_usd||0) > 0) ? ('$' + (t.billable_usd).toFixed(2)) : '$0.00') + '</span></div>';
   var note = '<div class="t-note">重置 ' + reset + ' 08:00（北京）';
-  if (t.over_gib > 0) {
-    note += ' · <span style="color:var(--err)">已超 ' + t.over_gib.toFixed(2) + ' GiB，约 $' + t.over_usd + '</span>';
+  if ((t.billable_gib||0) > 0) {
+    note += ' · <span style="color:var(--err)">已超出额度计费</span>';
   } else if (t.percent >= 90) {
     note += ' · <span style="color:var(--err)">即将超额</span>';
   }
-  if (t.cached) note += ' · 缓存值';
   note += '</div>';
-  return '<div class="trafficbox' + cls + '">' + head + bar + lines + note + '</div>';
+  return '<div class="barbox' + cls + '">' + head + bar + lines + note + '</div>';
 }
 
 async function refreshServer(){

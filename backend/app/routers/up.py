@@ -1789,6 +1789,11 @@ async def up_traffic(token: str = Depends(require_session)):
     in_gib = (cached.get("in_bytes") or 0) / gib
     total_gib = out_gib + in_gib
     percent = (total_gib / TRAFFIC_QUOTA_GIB * 100.0) if TRAFFIC_QUOTA_GIB else 0.0
+
+    # 额度用尽后的“可能计费流量”：额度先被「入站+出站」合计吃掉，
+    # 超出部分里只有出站才计费；因此可计费出站 = max(0, 出站 - 剩余额度)
+    remaining = max(0.0, TRAFFIC_QUOTA_GIB - in_gib)
+    billable_gib = max(0.0, out_gib - remaining)
     over_gib = max(0.0, total_gib - TRAFFIC_QUOTA_GIB)
 
     nxt = (now.replace(day=1) + timedelta(days=32)).replace(day=1, hour=0, minute=0,
@@ -1802,6 +1807,8 @@ async def up_traffic(token: str = Depends(require_session)):
         "quota_gib": TRAFFIC_QUOTA_GIB,
         "percent": round(percent, 1),
         "over_gib": round(over_gib, 2),
+        "billable_gib": round(billable_gib, 2),
+        "billable_usd": round(billable_gib * 1024 ** 3 / 1e9 * TRAFFIC_OVERAGE_USD_PER_GB, 2),
         "over_usd": round(over_gib * 1024 ** 3 / 1e9 * TRAFFIC_OVERAGE_USD_PER_GB, 2),
         "reset_at": nxt.isoformat(),
         "fetched_at": cached.get("fetched_at"),
