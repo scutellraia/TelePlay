@@ -7,7 +7,7 @@ INCOMING=/downloads/ed2k/incoming/files
 TEMP_DIR=/downloads/ed2k/incoming/temp
 DONE_DIR=/downloads/ed2k/done
 
-mkdir -p "$HOME_DIR" "$INCOMING" "$TEMP_DIR" "$DONE_DIR"
+mkdir -p "$HOME_DIR" "$INCOMING" "$TEMP_DIR" "$DONE_DIR" "$(dirname "$INCOMING")/directories"
 chmod 777 "$DONE_DIR" 2>/dev/null || true
 # ed2k 客户端端口固定 4662（mldonkey 默认 7633，会和端口映射/防火墙对不上）
 if [ -f "$HOME_DIR/donkey.ini" ]; then
@@ -74,6 +74,28 @@ set_opt hdd_coredir_stop_core false
 set_opt hdd_temp_stop_core false
 set_opt hdd_temp_minfree 3000
 set_opt hdd_coredir_minfree 500
+
+# A2: shared_directories absolute
+# auto_commit=true 时，完成文件 commit 到 shared_directories 中 strategy=incoming_files
+# 的目录。该 dirname 相对 HOME_DIR，会落到 mldonkey_data 卷，而后端只挂 downloads，
+# 扫不到 -> 完成文件只增不减把盘写满（2026-12-10 事故）。
+# 改成 downloads 卷下的绝对路径，让「下载(temp) -> 完成 -> 上传 -> 删除」同卷闭环。
+# 注意：镜像里没有 python3，只能用 sed/awk。
+patch_shared_directories() {
+    local ini="$HOME_DIR/downloads.ini"
+    local base
+    base="$(dirname "$INCOMING")"
+    [ -f "$ini" ] || return 0
+    grep -q 'dirname = "incoming/files"' "$ini" 2>/dev/null || {
+        echo "[entrypoint] shared_directories already absolute"
+        return 0
+    }
+    sed -i -e "s|dirname = \"incoming/files\"|dirname = \"$base/files\"|g" \
+           -e "s|dirname = \"incoming/directories\"|dirname = \"$base/directories\"|g" "$ini"
+    echo "[entrypoint] shared_directories -> absolute: $base"
+}
+
+patch_shared_directories
 
 chown -R mldonkey:mldonkey "$HOME_DIR" "$INCOMING" "$TEMP_DIR" 2>/dev/null || true
 
