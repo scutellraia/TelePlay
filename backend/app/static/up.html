@@ -516,6 +516,13 @@
     <div class="muted" style="margin-top:8px">支持 magnet、40 位 info hash、.torrent、直链与 ed2k 链接（ed2k 交给 mldonkey 下载）；可一次粘贴多个链接或带中文的整段文本，会自动识别。下载完成后会自动上传到 Telegram 并从服务器删除。</div>
   </div>
 
+  <!-- 停滞淘汰：12 小时零增长被暂停的任务，方便复制链接重试 -->
+  <div class="card" id="stallCard" style="display:none">
+    <h2><span>已淘汰任务</span><span class="muted" id="stallHint"></span></h2>
+    <div class="muted" style="margin-bottom:8px">连续 12 小时没有任何增长，已暂停让位给其他任务。可复制链接重新下载，或删除这条记录。</div>
+    <div id="stallList" class="file-list scroll-list"></div>
+  </div>
+
   <!-- 任务列表 -->
   <div class="card">
     <h2>任务列表</h2>
@@ -1036,6 +1043,82 @@ async function refreshTasks(){
     box.innerHTML = '<div class="empty">任务读取失败：' + e.message + '</div>';
   }
 }
+
+/* ---------------- 已淘汰任务（停滞 12 小时零增长） ---------------- */
+function fmtElapsed(sec){
+  sec = Math.max(0, Number(sec) || 0);
+  var d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return d + ' 天 ' + h + ' 小时';
+  if (h > 0) return h + ' 小时 ' + m + ' 分';
+  return m + ' 分';
+}
+
+async function refreshStalled(){
+  var card = $('stallCard'), box = $('stallList');
+  if (!card || !box) return;
+  try {
+    var d = await api('/up/api/stalled');
+    var items = d.items || [];
+    var hint = $('stallHint');
+    if (hint) hint.textContent = items.length ? ('共 ' + items.length + ' 条 · 每 ' + Math.round((d.interval||43200)/3600) + ' 小时检测') : '';
+    if (!items.length) { card.style.display = 'none'; box.innerHTML = ''; return; }
+    card.style.display = '';
+    box.innerHTML = items.map(function(it, i){
+      var name = it.name || it.task_id || '未知任务';
+      var link = it.link || '';
+      var pct = it.total ? (it.done * 100 / it.total) : 0;
+      return '<div class="taskwrap"><div class="task">' +
+        '<div class="name" title="' + name + '">' + name +
+          '<div class="bar"><i style="width:' + pct.toFixed(1) + '%"></i></div>' +
+          '<div class="muted">原大小 ' + fmtSize(it.total) + ' · 已完成 ' + fmtSize(it.done) +
+            ' (' + pct.toFixed(1) + '%) · 耗时 ' + fmtElapsed(it.elapsed) + '</div>' +
+          (link ? '<div class="muted" style="word-break:break-all;font-size:11px">' + link + '</div>' : '') +
+        '</div>' +
+        '<span class="tag">' + (it.source === 'ed2k' ? 'ed2k' : (it.source || '')) + '</span>' +
+        (link ? '<button class="ghost" data-copy="' + i + '">复制链接</button>' : '') +
+        '<button class="ghost" data-drop-stall="' + i + '">删除</button>' +
+      '</div></div>';
+    }).join('');
+    window._stallItems = items;
+  } catch (e) {
+    card.style.display = 'none';
+  }
+}
+
+document.addEventListener('click', async function(ev){
+  var cp = ev.target.closest('button[data-copy]');
+  if (cp) {
+    var it = (window._stallItems || [])[parseInt(cp.dataset.copy, 10)];
+    if (!it || !it.link) return;
+    try {
+      await navigator.clipboard.writeText(it.link);
+      toast('链接已复制');
+    } catch (e) {
+      var ta = document.createElement('textarea');
+      ta.value = it.link; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); toast('链接已复制'); }
+      catch (e2) { toast('复制失败，请手动选择'); }
+      document.body.removeChild(ta);
+    }
+    return;
+  }
+  var db = ev.target.closest('button[data-drop-stall]');
+  if (db) {
+    var item = (window._stallItems || [])[parseInt(db.dataset.dropStall, 10)];
+    if (!item) return;
+    if (!confirm('删除这条记录？只删列表记录，不删服务器上的文件。')) return;
+    db.disabled = true; db.textContent = '删除中…';
+    try {
+      await api('/up/api/stalled?source=' + encodeURIComponent(item.source || '') +
+                '&task_id=' + encodeURIComponent(item.task_id || ''), { method: 'DELETE' });
+      toast('已删除该记录');
+      refreshStalled();
+    } catch (e) {
+      toast('删除失败：' + e.message);
+      db.disabled = false; db.textContent = '删除';
+    }
+  }
+});
 
 $('tasks').addEventListener('click', async function(ev){
   var fb = ev.target.closest('button[data-files]');
@@ -2153,9 +2236,11 @@ async function loadKeys(){
 })();
 
 refreshStatus(); refreshTasks(); refreshProcessed(); refreshFailed(); refreshQueue(); loadSettings(); loadKeys(); loadFolderOptions();
+refreshStalled();
 spaceSignalLoop();
 setInterval(refreshQueue, 1000);
 setInterval(refreshFailed, 10000);  // 失败列表每 10 秒自动刷新
+setInterval(refreshStalled, 30000); // 已淘汰任务列表每 30 秒刷新
   clearInterval(window._t1); clearInterval(window._t2); clearInterval(window._t3);
   window._t1 = setInterval(refreshServer, 1000);
   window._t2 = setInterval(refreshStatus, 5000);

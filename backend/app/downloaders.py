@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
 from typing import List, Optional
 
@@ -34,6 +35,47 @@ class CompletedFile:
 
     def __repr__(self):
         return "CompletedFile(%r, %d, %r)" % (self.name, self.size, self.path)
+
+
+class TaskProgress:
+    """一个「正在下载」任务的进度快照，供停滞淘汰循环比对。
+
+    只表示真正占用下载位的任务；排队等待的任务不进入这个结构，
+    否则一个排了 50 个任务的队列会被误判为全部停滞。
+    """
+
+    __slots__ = ("task_id", "name", "done", "total", "link", "elapsed", "source")
+
+    def __init__(self, task_id, name, done, total=0, link="", elapsed=0, source=""):
+        self.task_id = str(task_id)
+        self.name = name or ""
+        self.done = int(done or 0)
+        self.total = int(total or 0)
+        self.link = link or ""
+        self.elapsed = int(elapsed or 0)
+        self.source = source or ""
+
+    @property
+    def percent(self):
+        if not self.total:
+            return 0.0
+        return round(self.done * 100.0 / self.total, 1)
+
+    def to_dict(self):
+        return {
+            "task_id": self.task_id,
+            "name": self.name,
+            "done": self.done,
+            "total": self.total,
+            "percent": self.percent,
+            "link": self.link,
+            "elapsed": self.elapsed,
+            "source": self.source,
+        }
+
+    def __repr__(self):
+        return "TaskProgress(%r, %s, %d/%d)" % (
+            self.name, self.task_id, self.done, self.total)
 
 
 class Downloader:
@@ -61,6 +103,25 @@ class Downloader:
     def status_line(self) -> str:
         """给 /up 状态卡片用的一行描述。"""
         return self.name
+
+    # ---- 停滞淘汰（可选能力）------------------------------------------
+    # 新下载器只要实现下面三个方法就能自动获得停滞淘汰，主循环里没有
+    # 任何针对具体下载器的分支。不实现则默认「不支持」，循环会跳过它。
+
+    def supports_stall(self) -> bool:
+        """是否支持停滞检测。"""
+        return False
+
+    async def list_progress(self) -> List[TaskProgress]:
+        """列出**真正正在下载**的任务（排队等待的不算）。
+
+        返回空列表表示当前没有任务在下，调用方不会据此判定停滞。
+        """
+        return []
+
+    async def pause_task(self, task_id: str) -> bool:
+        """暂停指定任务，让出下载位。返回是否成功。"""
+        return False
 
 
 class Aria2Downloader(Downloader):
@@ -123,6 +184,64 @@ class Aria2Downloader(Downloader):
         if self._is_metadata(task):
             return []
         return await self._files_from_task(task)
+
+    # ---- 停滞淘汰 -----------------------------------------------------
+
+    def supports_stall(self) -> bool:
+        return True
+
+    async def list_progress(self) -> List[TaskProgress]:
+        """aria2 的下载位任务就是 tellActive 返回的那些。
+
+        tellWaiting/tellStopped 都是排队或已结束的任务，一律不算，
+        否则等待中的队列会被误判为停滞。
+        """
+        out: List[TaskProgress] = []
+        try:
+            active = await self._call("aria2.tellActive") or []
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("aria2 tellActive failed: %s", exc)
+            return out
+        for task in active:
+            gid = task.get("gid") or ""
+            if not gid:
+                continue
+            total = int(task.get("totalLength") or 0)
+            done = int(task.get("completedLength") or 0)
+            if not total:
+                total = done
+            name = ""
+            link = task.get("magnetUri") or ""
+            files = task.get("files") or []
+            for item in files:
+                path = (item.get("path") or "").strip()
+                if path:
+                    name = os.path.basename(path)
+                    break
+            if not name:
+                info = task.get("bittorrent") or {}
+                name = (info.get("info") or {}).get("name") or gid
+            if not link:
+                for item in files:
+                    u = (item.get("uris") or [])
+                    if u:
+                        link = (u[0] or {}).get("uri") or ""
+                        if link:
+                            break
+            out.append(TaskProgress(
+                task_id=gid, name=name, done=done, total=total,
+                link=link, source=self.name,
+            ))
+        return out
+
+    async def pause_task(self, task_id: str) -> bool:
+        for method in ("aria2.forcePause", "aria2.pause"):
+            try:
+                await self._call(method, [task_id])
+                return True
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("%s(%s) failed: %s", method, task_id, exc)
+        return False
 
 
 class MldonkeyDownloader(Downloader):
@@ -215,6 +334,103 @@ class MldonkeyDownloader(Downloader):
                 folder = None
             return [CompletedFile(p, size, p.name, folder)]
         return []
+
+    # ---- 停滞淘汰 -----------------------------------------------------
+
+    def supports_stall(self) -> bool:
+        return True
+
+    @staticmethod
+    def _is_queued(token: str) -> bool:
+        """mldonkey 用速率列写 "Queued" 表示还没轮到下载位。
+
+        这跟「任务死了」是两回事：任务死掉时速率列是 "-" 或 0，
+        任务仍在下载位。所以排队任务必须排除，否则等待队列会被
+        误判成全部停滞。
+        """
+        return (token or "").strip().lower() == "queued"
+
+    def _vd_raw(self, command: str) -> str:
+        from .routers.up import _mld_cmd, _mld_strip_ansi
+
+        return _mld_strip_ansi(_mld_cmd(command))
+
+    def _vd_detail(self, num: int):
+        """用 `vd <num>` 拿单个任务的精确 Total/Partial 与真实文件名。
+
+        `vd` 列表里的 Done 只到 0.1 精度（如 4.7gb），不能用来判断
+        「涨了哪怕 1 字节」。`vd <num>` 的 Total/Partial 是精确整数。
+        """
+        raw = self._vd_raw("vd %d" % num)
+        total = partial = 0
+        real = ""
+        md4 = ""
+        lines = raw.splitlines()
+        for idx, line in enumerate(lines):
+            t = line.strip()
+            m = re.match(r"^Total\s+(\d+)$", t)
+            if m:
+                total = int(m.group(1))
+                continue
+            m = re.match(r"^Partial\s+(\d+)$", t)
+            if m:
+                partial = int(m.group(1))
+                continue
+            m = re.match(r"^urn:ed2k:([0-9A-Fa-f]{32})$", t)
+            if m:
+                md4 = m.group(1).upper()
+                continue
+            # 任务名是 [Donkey  N] 之后的第一个非空行
+            if not real and idx > 0 and lines[idx - 1].strip().startswith("[Donkey") and t:
+                real = t
+        link = ""
+        if real and total and md4:
+            link = "ed2k://|file|%s|%d|%s|/" % (real, total, md4)
+        return total, partial, real, link
+
+    async def list_progress(self) -> List[TaskProgress]:
+        """只返回真正占用下载位的 ed2k 任务（排队的不算）。"""
+        import asyncio as _a
+
+        rows = await _a.to_thread(self._vd_rows)
+        out: List[TaskProgress] = []
+        for row in rows:
+            if self._is_queued(row.get("rate_raw", "")):
+                continue          # 排队中，还没轮到它，不参与停滞判定
+            if row.get("state") == "P":
+                continue          # 已暂停的不用再管
+            num = int(row["num"])
+            try:
+                total, partial, _real, link = await _a.to_thread(
+                    self._vd_detail, num)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("vd %d detail failed: %s", num, exc)
+                continue
+            if not total:
+                total = int(row.get("total") or 0)
+            if not partial:
+                partial = int(row.get("done") or 0)
+            out.append(TaskProgress(
+                task_id="ed2k:%d" % num, name=row.get("name") or "",
+                done=partial, total=total, link=link, source=self.name,
+            ))
+        return out
+
+    async def pause_task(self, task_id: str) -> bool:
+        import asyncio as _a
+
+        try:
+            num = int(str(task_id).split(":")[-1])
+        except (TypeError, ValueError):
+            return False
+        try:
+            from .routers.up import _mld_cmd
+
+            await _a.to_thread(_mld_cmd, "pause %d" % num)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("pause ed2k %d failed: %s", num, exc)
+            return False
 
 
 #: 全局注册表，由 up.py 在启动时填充

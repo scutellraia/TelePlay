@@ -67,6 +67,10 @@ ED2K_INCOMING_DIR = Path(os.environ.get("ED2K_INCOMING_DIR", "/downloads/ed2k/in
 ED2K_POLL_SECONDS = int(os.environ.get("ED2K_POLL_SECONDS", "20"))
 # 下载器兜底扫描间隔：钩子负责即时通知，扫描只做兜底，所以间隔可以很长
 DOWNLOADER_SCAN_SECONDS = int(os.environ.get("DOWNLOADER_SCAN_SECONDS", str(8 * 3600)))
+# 停滞淘汰：每 12 小时采样一次，与上一次采样相比一个字节都没涨的任务
+# 就暂停让位。第一次采样只记快照，绝不暂停（否则重启后会误杀）。
+STALL_CHECK_SECONDS = int(os.environ.get("STALL_CHECK_SECONDS", str(12 * 3600)))
+STALL_FILE = Path(os.environ.get("STALL_FILE", "/app/session/up-stalled.json"))
 ED2K_FOLDERS_FILE = Path(os.environ.get("ED2K_FOLDERS_FILE", "/app/session/ed2k-folders.json"))
 ED2K_RE = re.compile(r"ed2k://\|file\|[^|]+\|\d+\|[0-9A-Fa-f]{32}\|/?", re.IGNORECASE)
 ARIA2_RPC_SECRET = os.environ.get("ARIA2_RPC_SECRET", "")
@@ -861,6 +865,164 @@ async def _downloader_scan_loop():
         await asyncio.sleep(interval)
 
 
+# ---------------- 停滞淘汰 ----------------
+# 每 12 小时采样一次：把本次采样和上一次采样比对，一个字节都没涨的任务
+# 暂停让位。只统计「真正占用下载位」的任务——排队中的任务还没轮到，
+# 把它们算进来会让整个等待队列被误判为停滞。
+#
+# 新增下载器只要实现 downloaders.Downloader 里的 supports_stall /
+# list_progress / pause_task，就会自动纳入淘汰，本文件不需要任何改动。
+
+
+def _load_stalled() -> list:
+    try:
+        data = json.loads(STALL_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _save_stalled(items: list):
+    try:
+        STALL_FILE.parent.mkdir(parents=True, exist_ok=True)
+        STALL_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("cannot save stall list: %s", exc)
+
+
+def _stall_snapshot_file() -> Path:
+    return STALL_FILE.with_name(STALL_FILE.stem + "-snapshot.json")
+
+
+def _load_snapshot() -> dict:
+    try:
+        data = json.loads(_stall_snapshot_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_snapshot(data: dict):
+    try:
+        p = _stall_snapshot_file()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("cannot save stall snapshot: %s", exc)
+
+
+async def check_stalled_tasks(apply: bool = True):
+    """采样一次并比对上一次采样。
+
+    只有在「上一次采样距今已满一个检测周期」时才允许淘汰，否则只更新
+    快照。否则进程重启会用几分钟前的快照立刻淘汰任务，违背 12 小时的
+    前提。
+
+    返回 {"checked": 本轮样本数, "stalled": [判定停滞的],
+          "first_run": bool, "age": 上次采样距今秒数}
+    """
+    _init_downloaders()
+    snap = _load_snapshot()
+    prev_at = int(snap.pop("_sampled_at", 0) or 0)
+    prev = snap
+    now = int(time.time())
+    interval = max(60, STALL_CHECK_SECONDS)
+    age = (now - prev_at) if prev_at else 0
+    # 快照不够老或不存在 → 本轮只记快照，绝不暂停
+    mature = bool(prev_at) and age >= interval
+    do_pause = bool(apply) and mature
+
+    samples = []
+    for dl in all_downloaders():
+        if not dl.supports_stall():
+            continue
+        try:
+            items = await dl.list_progress()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("%s list_progress failed: %s", dl.name, exc)
+            continue
+        for it in items:
+            samples.append(it)
+
+    key = lambda it: "%s|%s" % (it.source, it.task_id)
+    fresh: dict = {}
+    stalled: list = []
+    first_run = not prev_at
+
+    for it in samples:
+        k = key(it)
+        old = prev.get(k)
+        fresh[k] = {
+            "done": it.done, "total": it.total, "name": it.name,
+            "link": it.link, "source": it.source, "task_id": it.task_id,
+            "first_seen": (old or {}).get("first_seen", now),
+            "last_seen": now,
+        }
+        if old is None:
+            continue                       # 第一次见到：只记快照，绝不暂停
+        if it.done > int(old.get("done") or 0):
+            continue                       # 有增长，正常
+        # 一个字节都没涨 —— 记为停滞候选
+        try:
+            ok = bool(await dl.pause_task(it.task_id)) if do_pause else False
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("%s pause %s failed: %s", it.source, it.task_id, exc)
+            ok = False
+        entry = it.to_dict()
+        entry["prev_done"] = int(old.get("done") or 0)
+        entry["first_seen"] = int((old or {}).get("first_seen") or now)
+        entry["last_seen"] = now
+        entry["elapsed"] = max(0, now - int(entry["first_seen"]))
+        entry["evicted_at"] = now
+        entry["paused"] = ok
+        stalled.append(entry)
+
+    fresh["_sampled_at"] = now
+    _save_snapshot(fresh)
+
+    if stalled and do_pause:
+        kept = _load_stalled()
+        seen = {(x.get("source"), x.get("task_id")) for x in kept}
+        for e in stalled:
+            if (e.get("source"), e.get("task_id")) in seen:
+                continue
+            kept.append(e)
+        _save_stalled(kept)
+        for e in stalled:
+            logger.info("stall evict: %s %s stopped at %d/%d bytes (0 growth over %ds)",
+                        e.get("source"), e.get("name"), e.get("done", 0),
+                        e.get("total", 0), age)
+
+    return {"checked": len(samples), "stalled": stalled,
+            "first_run": first_run, "age": age, "paused_applied": do_pause}
+
+    return {"checked": len(samples), "stalled": stalled, "first_run": first_run}
+
+
+async def _stall_loop():
+    """每 STALL_CHECK_SECONDS 采样一次，比对上次结果淘汰停滞任务。
+
+    启动后先立刻采一次样：第一次只记快照不暂停，这样重启不会误杀任务，
+    而且 12 小时后就能第一次真正判定，不用白等一轮。
+    """
+    _init_downloaders()
+    interval = max(60, STALL_CHECK_SECONDS)
+    logger.info("stall-check loop started (every %ss, sources=%s)",
+                interval, [d.name for d in all_downloaders() if d.supports_stall()])
+    first = True
+    while True:
+        if not first:
+            await asyncio.sleep(interval)
+        first = False
+        try:
+            res = await check_stalled_tasks()
+            logger.info("stall-check: %d downloading, %d evicted%s",
+                        res["checked"], len(res["stalled"]),
+                        " (first sample, snapshot only)" if res["first_run"] else "")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("stall-check error: %s", exc)
+
+
 async def aria2_call(method, params=None):
     payload = {"jsonrpc": "2.0", "id": "teleplay-up", "method": method}
     call_params = []
@@ -1546,6 +1708,8 @@ def start_worker():
         asyncio.create_task(_sync_loop())
         # 所有下载器统一扫描（aria2 由 _reconcile_loop 处理完，这里负责其余下载器）
         asyncio.create_task(_downloader_scan_loop())
+        # 停滞淘汰：独立循环，每 12 小时采样比对，零增长的暂停让位
+        asyncio.create_task(_stall_loop())
         if os.environ.get("UP_AUTOSTART_HASH_BACKFILL", "1") == "1":
             async def _resume_backfill():
                 await asyncio.sleep(20)
@@ -2154,8 +2318,9 @@ def _mld_vd_rows():
         done = _mld_size(tokens[-7])
         total = _mld_size(tokens[-6])
         active = tokens[-3]
+        rate_raw = tokens[-2]
         try:
-            rate_kb = float(tokens[-2])
+            rate_kb = float(rate_raw)
         except ValueError:
             rate_kb = 0.0
         rows.append({
@@ -2166,6 +2331,7 @@ def _mld_vd_rows():
             "total": total,
             "sources": active,
             "rate_kb": rate_kb,
+            "rate_raw": rate_raw,
             "state": state,
         })
     return rows
@@ -2217,6 +2383,55 @@ async def _mld_action(num, action):
     # cancel 会要求二次确认（Type 'confirm yes/no'），必须回一句才真正删除
     if "confirm" in (out or "").lower():
         await asyncio.to_thread(_mld_cmd, "confirm yes")
+
+
+@router.get("/api/stalled")
+async def up_stalled(token: str = Depends(require_session)):
+    """已淘汰（停滞被暂停）的任务列表，供 /up 展示与重试。"""
+    items = _load_stalled()
+    items.sort(key=lambda x: int(x.get("evicted_at") or 0), reverse=True)
+    return {
+        "items": items,
+        "interval": STALL_CHECK_SECONDS,
+        "snapshot": _load_snapshot(),
+    }
+
+
+@router.delete("/api/stalled")
+async def up_stalled_delete(
+    source: str = Query(...),
+    task_id: str = Query(...),
+    token: str = Depends(require_session),
+):
+    """从淘汰列表里删掉一条（只删记录，不动磁盘文件）。"""
+    items = _load_stalled()
+    kept = [x for x in items
+            if not (x.get("source") == source and str(x.get("task_id")) == str(task_id))]
+    if len(kept) == len(items):
+        raise HTTPException(status_code=404, detail="entry not found")
+    _save_stalled(kept)
+    return {"ok": True, "removed": len(items) - len(kept)}
+
+
+@router.post("/api/stalled/check")
+async def up_stalled_check(
+    apply: int = Query(0, description="1=允许真的暂停，0=只看不暂停"),
+    token: str = Depends(require_session),
+):
+    """手动触发一次停滞检测，方便验证。
+
+    即使 apply=1，也只有当上次采样距今满一个周期时才会真的暂停；
+    否则只更新快照，避免重启后立刻误杀。
+    """
+    res = await check_stalled_tasks(apply=bool(apply))
+    return {
+        "checked": res["checked"],
+        "first_run": res["first_run"],
+        "stalled": res["stalled"],
+        "age": res.get("age", 0),
+        "paused_applied": res.get("paused_applied", False),
+        "interval": STALL_CHECK_SECONDS,
+    }
 
 
 @router.get("/api/tasks")
