@@ -341,14 +341,25 @@ class MldonkeyDownloader(Downloader):
         return True
 
     @staticmethod
-    def _is_queued(token: str) -> bool:
-        """mldonkey 用速率列写 "Queued" 表示还没轮到下载位。
+    def _skip_token(token: str) -> str:
+        """判断某行是否该排除在停滞判定之外，返回原因（空串表示要判定）。
 
-        这跟「任务死了」是两回事：任务死掉时速率列是 "-" 或 0，
-        任务仍在下载位。所以排队任务必须排除，否则等待队列会被
-        误判成全部停滞。
+        mldonkey 的速率列会写三种非数字内容，含义完全不同：
+        - `Queued`：还没轮到下载位（并发上限挤出去的，进度仍保留）；
+        - `Paused`：被「手动」暂停的任务，用户主动停的；
+        - `-`/`0`：任务在下载位但当前没流量 —— 这正是「卡死」的形态，
+          必须留下来判定，不能排除。
         """
-        return (token or "").strip().lower() == "queued"
+        t = (token or "").strip().lower()
+        if t == "queued":
+            return "queued"
+        if t == "paused":
+            return "paused"
+        return ""
+
+    @staticmethod
+    def _is_queued(token: str) -> bool:
+        return MldonkeyDownloader._skip_token(token) == "queued"
 
     def _vd_raw(self, command: str) -> str:
         from .routers.up import _mld_cmd, _mld_strip_ansi
@@ -389,14 +400,20 @@ class MldonkeyDownloader(Downloader):
         return total, partial, real, link
 
     async def list_progress(self) -> List[TaskProgress]:
-        """只返回真正占用下载位的 ed2k 任务（排队的不算）。"""
+        """只返回真正占用下载位、且用户没手动暂停的 ed2k 任务。
+
+        排除两类：
+        - `Queued`：并发上限挤出去、还没轮到下载位的（进度保留，非停滞）；
+        - `Paused`：用户手动暂停的，不该由我们再去「淘汰」一次。
+        保留 `-`/`0`：这类仍在下载位却没流量，正是要淘汰的卡死任务。
+        """
         import asyncio as _a
 
         rows = await _a.to_thread(self._vd_rows)
         out: List[TaskProgress] = []
         for row in rows:
-            if self._is_queued(row.get("rate_raw", "")):
-                continue          # 排队中，还没轮到它，不参与停滞判定
+            if self._skip_token(row.get("rate_raw", "")):
+                continue
             if row.get("state") == "P":
                 continue          # 已暂停的不用再管
             num = int(row["num"])
