@@ -2446,6 +2446,22 @@ async def up_stalled_check(
     }
 
 
+@router.post("/api/downloaders/scan")
+async def up_downloaders_scan(token: str = Depends(require_session)):
+    """手动触发一次「已完成未上传」扫描，立刻把文件送进上传队列。
+
+    兜底扫描默认 8 小时才跑一次，且 ed2k 的 `_stable()` 靠内存 `_seen`
+    判定文件是否写完——后端一重启这批标记就清空，导致文件要等满两个
+    周期才会被认领。切分失败留下的文件同样如此，只能干等。
+
+    这个接口让人可以随时点一下，把当前已完成文件立即入队；入队后仍由
+    正常上传流程串行处理（一次一个），不会并发切分把磁盘撑爆。
+    """
+    n = await scan_downloaders()
+    logger.info("manual downloader scan queued %d file(s)", n)
+    return {"ok": True, "queued": n}
+
+
 @router.get("/api/tasks")
 async def up_tasks(token: str = Depends(require_session), db: AsyncSession = Depends(get_db)):
     try:

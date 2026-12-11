@@ -598,8 +598,9 @@
   <!-- 失败待处理 -->
   <div class="card">
     <h2>失败待处理 <span class="muted" id="failedCount"></span>
+      <button class="ghost" id="btnScanCompleted">重新扫描完成文件</button>
       <button class="ghost" id="btnRetryAll" style="display:none">全部重试</button></h2>
-    <div class="muted" style="margin-bottom:10px">上传失败的文件会保留在服务器上，可手动重试或删除。</div>
+    <div class="muted" style="margin-bottom:10px">上传失败的文件会保留在服务器上，可手动重试或删除。「重新扫描完成文件」会立刻把下载器里已完成、还没上传的文件送进上传队列（兜底扫描默认 8 小时一次）。</div>
     <div id="failedList"><div class="empty">暂无失败文件</div></div>
   </div>
 
@@ -1192,6 +1193,20 @@ $('btnRetryAll').onclick = async function(){
   } catch (e) { toast('重试失败：' + e.message); }
   this.disabled = false;
   refreshFailed(); refreshProcessed();
+};
+
+$('btnScanCompleted').onclick = async function(){
+  this.disabled = true;
+  var old = this.textContent;
+  this.textContent = '扫描中…';
+  try {
+    var res = await api('/up/api/downloaders/scan', { method:'POST' });
+    var n = (res && res.queued) || 0;
+    toast(n > 0 ? ('已入队 ' + n + ' 个完成文件') : '没有新的完成文件可入队');
+  } catch (e) { toast('扫描失败：' + e.message); }
+  this.disabled = false;
+  this.textContent = old;
+  refreshQueue(); refreshTasks();
 };
 
 async function refreshQueue(){
