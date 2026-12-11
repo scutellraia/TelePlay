@@ -2338,16 +2338,27 @@ def _mld_vd_rows():
 
 
 def _mld_task_shape(row):
-    paused = row["state"] == "P"
+    """把 vd 一行转成 /api/tasks 的任务对象。
+
+    状态判定必须看**速率列**，不能只看 state 字母：mldonkey 里手动暂停
+    后 state 仍然是 D，速率列才会变成 Paused。四种取值含义见运维手册 8.4.1。
+    """
+    rate_raw = (row.get("rate_raw") or "").strip()
+    low = rate_raw.lower()
+    paused = low == "paused" or row["state"] == "P"
+    queued = low == "queued"
     total = row["total"] or 0
     done = row["done"] or 0
     pct = round(done * 100.0 / total, 1) if total else row["percent"]
     if paused:
-        bucket = "stopped"
-    elif row["rate_kb"] > 0 or (pct < 100 and row["state"] == "D"):
-        bucket = "active"
+        bucket, status = "stopped", "paused"
+    elif queued:
+        bucket, status = "waiting", "queued"
+    elif row["rate_kb"] > 0:
+        bucket, status = "active", "downloading"
     else:
-        bucket = "waiting"
+        # 在下载位但当前没流量：可能正在找源/等对手，与「排队」区分开
+        bucket, status = "active", "stalled"
     name = row["name"]
     folder_id = _ed2k_folder_for(name)
     folder = "#%d" % folder_id if folder_id else "根目录"
@@ -2355,8 +2366,9 @@ def _mld_task_shape(row):
         "gid": "ed2k:%d" % row["num"],
         "kind": "ed2k",
         "bucket": bucket,
-        "status": "paused" if paused else ("active" if bucket == "active" else "waiting"),
+        "status": status,
         "paused": paused,
+        "queued": queued,
         "name": name,
         "total": total,
         "done": done,

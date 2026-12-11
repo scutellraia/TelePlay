@@ -1022,13 +1022,20 @@ async function refreshTasks(){
       const src = (t.kind === 'ed2k' && t.connections) ? (' · 源 ' + t.connections) : '';
       const cls = t.bucket === 'active' ? 'active' : (t.bucket === 'waiting' ? 'waiting' : 'stopped');
       const isEd2k = t.kind === 'ed2k';
-      // mldonkey 的暂停靠「断源」实现，vd 里状态字母不变，所以固定给暂停+继续两个按钮
+      // 状态与按钮都按实际情况走：暂停中只给「继续」，其余只给「暂停」
+      const stLabel = t.paused ? '已暂停'
+        : (t.queued ? '排队中'
+        : (t.status === 'stalled' ? '等待源'
+        : (t.bucket === 'active' ? '下载中'
+        : (t.bucket === 'waiting' ? '等待' : '停止'))));
+      const stCls = t.paused ? 'stopped' : (t.queued ? 'waiting' : cls);
+      const pauseBtn = '<button class="ghost" data-gid="' + t.gid + '" data-act="pause">暂停</button>';
+      const resumeBtn = '<button class="ghost" data-gid="' + t.gid + '" data-act="unpause">继续</button>';
       const actions = isEd2k
-        ? ('<button class="ghost" data-gid="' + t.gid + '" data-act="pause">暂停</button>' +
-           '<button class="ghost" data-gid="' + t.gid + '" data-act="unpause">继续</button>' +
+        ? ((t.paused ? resumeBtn : pauseBtn) +
            '<button class="ghost" data-gid="' + t.gid + '" data-act="remove">移除</button>')
         : (t.bucket === 'active'
-            ? '<button class="ghost" data-gid="' + t.gid + '" data-act="pause">暂停</button><button class="ghost" data-gid="' + t.gid + '" data-act="remove">移除</button>'
+            ? pauseBtn + '<button class="ghost" data-gid="' + t.gid + '" data-act="remove">移除</button>'
             : '<button class="ghost" data-gid="' + t.gid + '" data-act="forget">清理</button>');
       const filesBtn = '<button class="ghost" data-files="' + t.gid + '">文件</button>';
       return '<div class="taskwrap"><div class="task"><div class="name" title="' + (t.name || '') + '">' + (t.name || t.gid) +
@@ -1036,7 +1043,7 @@ async function refreshTasks(){
              '<div class="muted">' + pct + '% · ' + fmtSize(t.done) + ' / ' + fmtSize(t.total) + ' · ' + fmtSpeed(t.speed) + src + '</div></div>' +
              '<span class="tag folder" title="下载完成后上传到">' + (t.folder || '根目录') + '</span>' +
              (isEd2k ? '<span class="tag">ed2k</span>' : '') +
-             '<span class="tag ' + cls + '">' + (t.paused ? '已暂停' : (t.bucket === 'active' ? '下载中' : (t.bucket === 'waiting' ? '等待' : '停止'))) + '</span>' +
+             '<span class="tag ' + stCls + '">' + stLabel + '</span>' +
              filesBtn + actions + '</div>' + renderTaskFiles(t.gid) + '</div>';
     }).join('');
   } catch (e) {
