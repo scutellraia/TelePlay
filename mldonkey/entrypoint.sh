@@ -66,7 +66,7 @@ set_opt max_hard_download_rate 0
 set_opt max_hard_upload_rate 0
 set_opt max_hard_upload_rate 10
 set_opt max_hard_upload_rate_2 10
-set_opt max_concurrent_downloads 5
+set_opt max_concurrent_downloads 2
 # auto_commit=true：完成文件自动进 incoming_files，由后端统一扫描上传
 set_opt auto_commit true
 # 磁盘满时暂停下载而不是退出核心（2026-12-10 事故）
