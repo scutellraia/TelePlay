@@ -5,10 +5,8 @@ set -e
 HOME_DIR=/var/lib/mldonkey
 INCOMING=/downloads/ed2k/incoming/files
 TEMP_DIR=/downloads/ed2k/incoming/temp
-DONE_DIR=/downloads/ed2k/done
 
-mkdir -p "$HOME_DIR" "$INCOMING" "$TEMP_DIR" "$DONE_DIR" "$(dirname "$INCOMING")/directories"
-chmod 777 "$DONE_DIR" 2>/dev/null || true
+mkdir -p "$HOME_DIR" "$INCOMING" "$TEMP_DIR" "$(dirname "$INCOMING")/directories"
 # ed2k 客户端端口固定 4662（mldonkey 默认 7633，会和端口映射/防火墙对不上）
 if [ -f "$HOME_DIR/donkey.ini" ]; then
     sed -i -E 's|^[[:space:]]*port[[:space:]]*=.*|port = 4662|' "$HOME_DIR/donkey.ini"
