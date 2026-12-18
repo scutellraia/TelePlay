@@ -118,6 +118,10 @@ services:
     restart: unless-stopped
     environment:
       TZ: ${TZ:-Asia/Shanghai}
+      # 完成回调：通知后端把 incoming/files 里的成品入队上传（on_complete.sh）
+      UP_HOOK_SECRET: ${UP_HOOK_SECRET:-teleplay-hook}
+      UP_BACKEND_URL: http://backend:8000
+      ED2K_INCOMING_DIR: /downloads/ed2k/incoming/files
     ports:
       # ed2k TCP + Kad UDP：公网可达才能拿到 HighID（需在安全组放行）
       - "4662:4662/tcp"
