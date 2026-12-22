@@ -10,3 +10,4 @@ from .up import router as up_router
 
 __all__ = ["files_router", "folders_router", "streaming_router", "auth_router", "tv_router", "up_router"]
 
+from .drive import router as drive_router

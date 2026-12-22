@@ -19,7 +19,7 @@ logging.getLogger("pyrogram").setLevel(logging.INFO)
 from .config import get_settings
 from .database import init_db
 from .telegram import start_telegram_client, stop_telegram_client
-from .routers import files_router, folders_router, streaming_router, auth_router, tv_router, up_router
+from .routers import files_router, folders_router, streaming_router, auth_router, tv_router, up_router, drive_router
 
 # Show our own INFO logs (module loggers default to WARNING).
 logging.basicConfig(
@@ -130,6 +130,7 @@ app.include_router(folders_router, prefix="/api")
 app.include_router(streaming_router, prefix="/api")
 app.include_router(tv_router, prefix="/api")
 app.include_router(up_router, prefix="/up")
+app.include_router(drive_router, prefix="/api")
 
 
 
