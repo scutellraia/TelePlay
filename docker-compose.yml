@@ -59,6 +59,8 @@ services:
       # Security
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
       JWT_EXPIRY_MINUTES: ${JWT_EXPIRY_MINUTES:-10080}
+      DRIVE_ADMIN_TOKEN: ${DRIVE_ADMIN_TOKEN:-}
+      DRIVE_ADMIN_TELEGRAM_ID: ${DRIVE_ADMIN_TELEGRAM_ID:-0}
 
       # Web URL
       WEB_BASE_URL: ${WEB_BASE_URL:-http://localhost}

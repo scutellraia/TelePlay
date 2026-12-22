@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     jwt_secret: str
     jwt_expiry_minutes: int = 10080  # 7 days for persistent sessions
     jwt_refresh_days: int = 180  # refresh token lifetime
+    # TelePlayDrive fixed admin channel: static token, no expiry; empty = disabled.
+    drive_admin_token: str = ""
+    drive_admin_telegram_id: int = 0
     
     # Server
     server_host: str = "0.0.0.0"
