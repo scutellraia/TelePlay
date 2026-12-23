@@ -2266,11 +2266,22 @@ def _mld_cmd(command, timeout=20.0):
     with socket.create_connection((host, port), timeout=timeout) as sock:
         sock.settimeout(3.0)
         time.sleep(0.4)
-        try:
-            sock.recv(65536)
-        except OSError:
-            pass
+        # 2026-12-24：先读干净 banner（含初始提示符）再发命令，避免 banner 残留
+        # 混进命令输出、被误判成「命令已结束」。
+        banner = b""
+        banner_deadline = time.time() + 3.0
+        while b"command-line:" not in banner and time.time() < banner_deadline:
+            try:
+                chunk = sock.recv(65536)
+            except (socket.timeout, OSError):
+                break
+            if not chunk:
+                break
+            banner += chunk
         sock.sendall((command + "\n").encode())
+        # 2026-12-24：mldonkey 的输出与提示符通常在同一块到达（len(chunks)==1），
+        # 旧判断要求 len(chunks) > 1，导致永远等满 3 秒 recv 超时才返回（每次 3.4 秒）。
+        # 现在累计输出里出现提示符 "MLdonkey command-line:" 就立即结束。
         chunks = []
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -2281,7 +2292,7 @@ def _mld_cmd(command, timeout=20.0):
             if not chunk:
                 break
             chunks.append(chunk)
-            if b"command-line:" in b"".join(chunks[-1:]) and len(chunks) > 1:
+            if b"command-line:" in b"".join(chunks):
                 break
         return b"".join(chunks).decode("utf-8", "ignore")
 
